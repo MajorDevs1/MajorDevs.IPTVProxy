@@ -1,0 +1,6 @@
+@MajorDevs.IPTVProxy.Web_HostAddress = http://localhost:5139
+
+GET {{MajorDevs.IPTVProxy.Web_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###
