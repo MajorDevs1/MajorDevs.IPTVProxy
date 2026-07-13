@@ -79,16 +79,6 @@ public partial class XtreamProvider : IProvider
         int lineNumber = 1;
         foreach (XtreamLiveStream stream in streams)
         {
-            // Apply category filter if specified
-            if (!string.IsNullOrEmpty(Configuration?.Filter) && !string.IsNullOrEmpty(stream.CategoryId))
-            {
-                string? categoryName = GetCategoryName(stream.CategoryId);
-                if (categoryName != null && !FilterRegex().IsMatch(categoryName))
-                {
-                    continue;
-                }
-            }
-
             string streamUrl = Client.GetLiveStreamUrl(stream.StreamId);
             string? categoryName2 = GetCategoryName(stream.CategoryId);
 

@@ -5,12 +5,7 @@
 
 namespace MajorDevs.IPTVProxy.Web.Controllers;
 
-using MajorDevs.IPTVProxy;
-using MajorDevs.IPTVProxy.Interfaces;
 using MajorDevs.IPTVProxy.Models;
-using Microsoft.AspNetCore.Mvc;
-using System.Globalization;
-using System.Text;
 
 /// <summary>
 /// XML container for lineup data.

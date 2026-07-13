@@ -29,4 +29,12 @@
 		</PackageReference>
 	</ItemGroup>
 
+	<ItemGroup>
+	  <EditorConfigFiles Remove="C:\Users\chris\source\repos\MajorDevs.IPTVProxy\MajorDevs.IPTVProxy\.editorconfig" />
+	</ItemGroup>
+
+	<ItemGroup>
+	  <None Include="C:\Users\chris\source\repos\MajorDevs.IPTVProxy\MajorDevs.IPTVProxy\.editorconfig" />
+	</ItemGroup>
+
 </Project>

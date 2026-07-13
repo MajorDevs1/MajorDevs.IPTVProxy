@@ -37,4 +37,12 @@
     <ProjectReference Include="..\MajorDevs.IPTVProxy\MajorDevs.IPTVProxy.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EditorConfigFiles Remove="C:\Users\chris\source\repos\MajorDevs.IPTVProxy\MajorDevs.IPTVProxy.Web\.editorconfig" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="C:\Users\chris\source\repos\MajorDevs.IPTVProxy\MajorDevs.IPTVProxy.Web\.editorconfig" />
+  </ItemGroup>
+
 </Project>

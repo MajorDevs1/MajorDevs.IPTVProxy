@@ -5,9 +5,11 @@
 
 namespace MajorDevs.IPTVProxy.Web.Controllers;
 
+using MajorDevs.IPTVProxy;
 using MajorDevs.IPTVProxy.Interfaces;
 using MajorDevs.IPTVProxy.Models;
 using MajorDevs.IPTVProxy.Providers;
+using MajorDevs.IPTVProxy.Web.Models.Diagnostics;
 using MajorDevs.IPTVProxy.Xtream;
 using Microsoft.AspNetCore.Mvc;
 using System.Text.Json;
@@ -509,6 +511,129 @@ public class DiagnosticsController : ControllerBase
     }
 
     /// <summary>
+    /// Previews how a provider playlist would be filtered with the supplied configuration overrides.
+    /// </summary>
+    [HttpPost("providers/{providerIndex:int}/filter-preview")]
+    public async Task<IActionResult> PreviewFilter([FromRoute] int providerIndex, [FromBody] ChannelFilterPreviewRequest? request = null)
+    {
+        if (providerIndex < 0 || providerIndex >= Lineup.Sources.Count)
+        {
+            return NotFound($"No provider found at index {providerIndex}. Total providers: {Lineup.Sources.Count}");
+        }
+
+        IProvider provider = Lineup.Sources[providerIndex];
+        ProviderConfiguration? configuration = provider.Configuration;
+        if (configuration == null)
+        {
+            return BadRequest("Provider has no configuration");
+        }
+
+        int sampleLimit = Math.Clamp(request?.SampleLimit ?? 25, 1, 100);
+        int tagSummaryLimit = Math.Clamp(request?.TagSummaryLimit ?? 15, 1, 100);
+
+        try
+        {
+            ProviderConfiguration playlistConfiguration = CreateUnfilteredConfiguration(configuration);
+            ProviderConfiguration effectiveConfiguration = ApplyPreviewOverrides(configuration, request);
+
+            IProvider? playlistProvider = CreatePreviewProvider(provider, playlistConfiguration);
+            IProvider? filterProvider = CreatePreviewProvider(provider, effectiveConfiguration);
+            if (playlistProvider == null || filterProvider == null)
+            {
+                return BadRequest($"Provider type '{provider.GetType().Name}' is not supported by the filter preview endpoint.");
+            }
+
+            M3UPlaylist playlist = await playlistProvider.GetPlaylistAsync();
+            string tagSummaryKey = GetTagSummaryKey(filterProvider, effectiveConfiguration);
+            Dictionary<string, int> tagSummaryCounts = new(StringComparer.OrdinalIgnoreCase);
+            List<ChannelFilterPreviewChannelSample> sampledPassedChannels = [];
+            List<ChannelFilterPreviewChannelSample> sampledExcludedChannels = [];
+            int passedTracks = 0;
+            int filteredTracks = 0;
+
+            foreach (M3UTrack track in playlist.Tracks)
+            {
+                string? tagValue = GetTrackTagValue(track, tagSummaryKey);
+                if (!string.IsNullOrWhiteSpace(tagValue))
+                {
+                    tagSummaryCounts[tagValue] = tagSummaryCounts.TryGetValue(tagValue, out int currentCount)
+                        ? currentCount + 1
+                        : 1;
+                }
+
+                bool passed = filterProvider.FilterTrack(track);
+                if (passed)
+                {
+                    passedTracks++;
+                    if (sampledPassedChannels.Count < sampleLimit)
+                    {
+                        sampledPassedChannels.Add(CreateChannelSample(filterProvider, track));
+                    }
+                }
+                else
+                {
+                    filteredTracks++;
+                    if (sampledExcludedChannels.Count < sampleLimit)
+                    {
+                        sampledExcludedChannels.Add(CreateChannelSample(filterProvider, track));
+                    }
+                }
+            }
+
+            ChannelFilterPreviewResponse response = new()
+            {
+                Provider = provider.Name,
+                ProviderType = provider.GetType().Name,
+                TotalTracks = playlist.Tracks.Count,
+                PassedTracks = passedTracks,
+                FilteredTracks = filteredTracks,
+                EffectiveConfiguration = new ChannelFilterPreviewConfiguration
+                {
+                    Filter = effectiveConfiguration.Filter,
+                    FilterKey = effectiveConfiguration.FilterKey,
+                    FilterRaw = effectiveConfiguration.FilterRaw,
+                    IncludeOnly = [.. effectiveConfiguration.IncludeOnly],
+                    IncludeOnlyTag = effectiveConfiguration.IncludeOnlyTag,
+                    TagSummaryKey = tagSummaryKey,
+                },
+                SampledPassedChannels = sampledPassedChannels,
+                SampledExcludedChannels = sampledExcludedChannels,
+                TagSummary = tagSummaryCounts
+                    .OrderByDescending(entry => entry.Value)
+                    .ThenBy(entry => entry.Key, StringComparer.OrdinalIgnoreCase)
+                    .Take(tagSummaryLimit)
+                    .Select(entry => new ChannelFilterPreviewTagSummary
+                    {
+                        Value = entry.Key,
+                        Count = entry.Value,
+                    })
+                    .ToList(),
+            };
+
+            return Ok(response);
+        }
+        catch (ArgumentException exception)
+        {
+            Logger.LogWarning(exception, "Filter preview rejected for provider {Name}", provider.Name);
+            return BadRequest(new
+            {
+                Provider = provider.Name,
+                Error = exception.Message,
+            });
+        }
+        catch (Exception exception)
+        {
+            Logger.LogError(exception, "Filter preview failed for provider {Name}", provider.Name);
+            return StatusCode(500, new
+            {
+                Provider = provider.Name,
+                Error = exception.Message,
+                InnerException = exception.InnerException?.Message,
+            });
+        }
+    }
+
+    /// <summary>
     /// Raw test of Xtream API for a configured provider (no JSON parsing).
     /// </summary>
     [HttpGet("xtream/rawtest")]
@@ -648,6 +773,140 @@ public class DiagnosticsController : ControllerBase
             })
             .ToList(),
         });
+    }
+
+    private static ProviderConfiguration CloneProviderConfiguration(ProviderConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+
+        return configuration with
+        {
+            Favorites = [.. configuration.Favorites],
+            IncludeOnly = [.. configuration.IncludeOnly],
+        };
+    }
+
+    private static ProviderConfiguration CreateUnfilteredConfiguration(ProviderConfiguration configuration)
+    {
+        ProviderConfiguration unfilteredConfiguration = CloneProviderConfiguration(configuration);
+        unfilteredConfiguration.Filter = string.Empty;
+        unfilteredConfiguration.FilterKey = string.Empty;
+        unfilteredConfiguration.FilterRaw = false;
+        unfilteredConfiguration.IncludeOnly = [];
+        unfilteredConfiguration.IncludeOnlyTag = string.Empty;
+        return unfilteredConfiguration;
+    }
+
+    private static ProviderConfiguration ApplyPreviewOverrides(ProviderConfiguration configuration, ChannelFilterPreviewRequest? request)
+    {
+        ProviderConfiguration effectiveConfiguration = CloneProviderConfiguration(configuration);
+        if (request == null)
+        {
+            return effectiveConfiguration;
+        }
+
+        if (request.Filter != null)
+        {
+            effectiveConfiguration.Filter = request.Filter.Trim();
+        }
+
+        if (request.FilterKey != null)
+        {
+            effectiveConfiguration.FilterKey = request.FilterKey.Trim();
+        }
+
+        if (request.FilterRaw.HasValue)
+        {
+            effectiveConfiguration.FilterRaw = request.FilterRaw.Value;
+        }
+
+        if (request.IncludeOnly != null)
+        {
+            effectiveConfiguration.IncludeOnly = request.IncludeOnly
+                .Where(value => !string.IsNullOrWhiteSpace(value))
+                .Select(value => value.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        if (request.IncludeOnlyTag != null)
+        {
+            effectiveConfiguration.IncludeOnlyTag = request.IncludeOnlyTag.Trim();
+        }
+
+        return effectiveConfiguration;
+    }
+
+    private IProvider? CreatePreviewProvider(IProvider provider, ProviderConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        ArgumentNullException.ThrowIfNull(configuration);
+
+        HttpClient httpClient = provider switch
+        {
+            XtreamProvider => HttpClientFactory.CreateClient(Constants.HttpClients.Xtream),
+            _ => HttpClientFactory.CreateClient(Constants.HttpClients.General),
+        };
+
+        return provider switch
+        {
+            XtreamProvider => new XtreamProvider(configuration, httpClient),
+            CustomProvider => new CustomProvider(configuration, httpClient),
+            _ => null,
+        };
+    }
+
+    private static string GetTagSummaryKey(IProvider provider, ProviderConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        ArgumentNullException.ThrowIfNull(configuration);
+
+        if (configuration.IncludeOnly.Count > 0)
+        {
+            return string.IsNullOrWhiteSpace(configuration.IncludeOnlyTag)
+                ? Constants.M3UTags.GroupTitle
+                : configuration.IncludeOnlyTag;
+        }
+
+        if (!string.IsNullOrWhiteSpace(configuration.FilterKey))
+        {
+            return configuration.FilterKey;
+        }
+
+        string providerRegexKey = provider.RegexKey();
+        return string.IsNullOrWhiteSpace(providerRegexKey)
+            ? Constants.M3UTags.GroupTitle
+            : providerRegexKey;
+    }
+
+    private static string? GetTrackTagValue(M3UTrack track, string tagKey)
+    {
+        ArgumentNullException.ThrowIfNull(track);
+
+        if (string.IsNullOrWhiteSpace(tagKey))
+        {
+            return null;
+        }
+
+        return track.Tags.TryGetValue(tagKey, out string? value)
+            ? value
+            : null;
+    }
+
+    private static ChannelFilterPreviewChannelSample CreateChannelSample(IProvider provider, M3UTrack track)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        ArgumentNullException.ThrowIfNull(track);
+
+        ProviderChannel? parsedChannel = provider.ParseTrack(track, null);
+        return new ChannelFilterPreviewChannelSample
+        {
+            Name = track.Name,
+            StreamUrl = track.Uri?.ToString() ?? string.Empty,
+            Tags = new Dictionary<string, string>(track.Tags, StringComparer.OrdinalIgnoreCase),
+            ParsedName = parsedChannel?.Name,
+            ParsedNumber = parsedChannel?.Number,
+        };
     }
 
     private XtreamProvider? GetXtreamProvider(int index)
